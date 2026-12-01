@@ -36,6 +36,11 @@ function generate(days = 30, seed = 7) {
       const e = new Date(Math.min(end, t.getTime() + len));
       sleep.push([iso(t), st, iso(e)]); t = e;
     }
+    // Puls im Schlaf alle 10 min: sinkt in der ersten Nachthälfte, steigt zum Morgen wieder
+    for (let u = new Date(end.getTime() - 6 * 3600e3); u < end; u = new Date(u.getTime() + 10 * 60e3)) {
+      const f = (u - (end.getTime() - 6 * 3600e3)) / (6 * 3600e3);
+      sec.Herzfrequenz.push([iso(u), Math.round(50 + Math.abs(f - 0.4) * 14 + rnd() * 4)]);
+    }
   }
   let out = "RINGTRACKER\n";
   for (const [name, list] of Object.entries(sec)) {
