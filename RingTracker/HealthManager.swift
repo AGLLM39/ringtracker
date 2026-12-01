@@ -24,6 +24,11 @@ final class HealthManager {
     var weekAverage: [Metric: Double] = [:]
     var lastNight: SleepNight?
     var recovery: Recovery?
+    var sleepScore: SleepScore?
+    var sleepPlan: SleepPlan?
+    var bodyCheck: BodyCheck?
+    /// Persönlicher Normalbereich der letzten 30 Tage (Anzeige-Einheiten) für die Detail-Diagramme.
+    var normalRanges: [Metric: NormalRange] = [:]
     var detectedSources: [String] = []
     var lastUpdated: Date?
 
@@ -125,35 +130,73 @@ final class HealthManager {
         lastRefresh = .now
         sourceCache = [:]
 
+        let calendar = Calendar.current
+        let todayStart = calendar.startOfDay(for: .now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+        let weekStart = calendar.date(byAdding: .day, value: -7, to: todayStart) ?? todayStart
+
         var values: [Metric: MetricValue] = [:]
         var averages: [Metric: Double] = [:]
+        var baselines: [Metric: Double] = [:]
+        var ranges: [Metric: NormalRange] = [:]
+        var daily: [Metric: [DayPoint]] = [:]
         for metric in Metric.allCases {
             if let v = await currentValue(metric) { values[metric] = v }
-            if !metric.isCumulative {
-                let week = await dailySeries(metric, days: 8).filter { !Calendar.current.isDateInToday($0.date) }
-                if !week.isEmpty { averages[metric] = week.map(\.value).reduce(0, +) / Double(week.count) }
-            }
+            guard !metric.isCumulative else { continue }
+            let series = await dailySeries(metric, days: 31)
+            daily[metric] = series
+            let past = series.filter { $0.date < todayStart }
+            if let a = Calc.average(past.filter { $0.date >= weekStart }.map(\.value)) { averages[metric] = a }
+            if past.count >= 3, let b = Calc.average(past.map(\.value)) { baselines[metric] = b }
+            ranges[metric] = NormalRange.compute(past.map { $0.value * metric.displayFactor }, metric: metric)
         }
         today = values
         weekAverage = averages
-        lastNight = await sleepNights(count: 2).last { Calendar.current.isDateInToday($0.date) }
+        normalRanges = ranges
 
-        // Erholung: aktuelle Werte gegen den eigenen 30-Tage-Schnitt
-        let hrvBase = await baseline(.hrv)
-        let rhrBase = await baseline(.restingHeartRate)
+        // Schlaf der letzten 30 Nächte inklusive Puls-Tiefpunkt jeder Nacht
+        var nights = await sleepNights(count: 31)
+        if let first = nights.compactMap(\.start).first {
+            let hr = await samples(.heartRate, from: first, to: .now)
+            for i in nights.indices {
+                guard let start = nights[i].start, let end = nights[i].end,
+                      let low = Recovery.nightLow(hr, start: start, end: end) else { continue }
+                nights[i].hrMin = low.min
+                nights[i].hrMinFraction = low.fraction
+            }
+        }
+        let night = nights.last { calendar.isDateInToday($0.date) }
+        let previous = nights.filter { $0.date < todayStart }
+        lastNight = night
+        sleepScore = night.flatMap { SleepScore.compute(night: $0, goal: sleepGoal, previous: Array(previous.suffix(7))) }
+        let lastWeek = calendar.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart
+        sleepPlan = SleepPlan.compute(nights: nights.filter { $0.date >= lastWeek }, goal: sleepGoal)
+
+        // Körper-Check für heute, sonst gestern (falls heute noch nichts übertragen wurde)
+        let checked = BodyCheck.checked.map(\.0)
+        func value(_ m: Metric, on day: Date) -> Double? {
+            daily[m]?.first { calendar.isDate($0.date, inSameDayAs: day) }.map { $0.value * m.displayFactor }
+        }
+        let refDay = checked.contains { value($0, on: todayStart) != nil } ? todayStart : yesterday
+        var checkValues: [Metric: Double] = [:], checkRanges: [Metric: NormalRange] = [:]
+        for m in checked {
+            checkValues[m] = value(m, on: refDay)
+            let hist = (daily[m] ?? []).filter { $0.date < refDay }.map { $0.value * m.displayFactor }
+            checkRanges[m] = NormalRange.compute(hist, metric: m)
+        }
+        bodyCheck = BodyCheck.compute(values: checkValues, ranges: checkRanges, isToday: refDay == todayStart)
+
+        // Erholung: aktuelle Werte gegen deine eigenen der letzten 30 Tage
+        let lows = previous.compactMap(\.hrMin)
         recovery = Recovery.compute(
-            sleep: lastNight?.asleep, sleepGoal: sleepGoal,
-            hrv: values[.hrv]?.value, hrvBaseline: hrvBase,
-            restingHR: values[.restingHeartRate]?.value, restingBaseline: rhrBase)
+            sleep: sleepScore,
+            restingHR: values[.restingHeartRate]?.value, restingBaseline: baselines[.restingHeartRate],
+            hrv: values[.hrv]?.value, hrvBaseline: baselines[.hrv],
+            hrMin: night?.hrMin, hrMinBaseline: lows.count >= 3 ? Calc.average(lows) : nil, hrMinFraction: night?.hrMinFraction,
+            respiratoryRate: value(.respiratoryRate, on: todayStart), respiratoryRange: ranges[.respiratoryRate])
 
         await loadDetectedSources()
         lastUpdated = .now
-    }
-
-    private func baseline(_ metric: Metric) async -> Double? {
-        let points = await dailySeries(metric, days: 31).filter { !Calendar.current.isDateInToday($0.date) }
-        guard points.count >= 3 else { return nil }
-        return points.map(\.value).reduce(0, +) / Double(points.count)
     }
 
     // MARK: Datenquellen
@@ -256,6 +299,11 @@ final class HealthManager {
         let calendar = Calendar.current
         let start = calendar.startOfDay(for: day)
         guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return [] }
+        return await samples(metric, from: start, to: end)
+    }
+
+    /// Einzelmessungen in einem Zeitraum, älteste zuerst.
+    func samples(_ metric: Metric, from start: Date, to end: Date) async -> [SamplePoint] {
         let type = metric.quantityType
         let pred = await predicate(for: type, from: start, to: min(end, .now))
         let descriptor = HKSampleQueryDescriptor(
