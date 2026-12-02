@@ -213,6 +213,17 @@
       }
       if (n.deep + n.core + n.rem + n.unspecified > 0) nights[k] = n;
     }
+
+    // Puls-Tiefpunkt jeder Nacht (für die Erholung)
+    const hr = (parsed.metrics.heartRate || []).slice().sort((a, b) => a.t - b.t);
+    const insights = typeof RTInsights !== "undefined" ? RTInsights
+      : typeof require === "function" ? require("./rt-insights.js") : null;
+    if (insights && hr.length) {
+      for (const n of Object.values(nights)) {
+        const low = n.start && n.end ? insights.nightLow(hr, n.start, n.end) : null;
+        if (low) Object.assign(n, low);
+      }
+    }
     return { days, latest, intraday, nights };
   }
 

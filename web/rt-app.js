@@ -31,6 +31,7 @@
     shortcut: '<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 12h8M12 8v8"/>',
     warn: '<path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4M12 17h.01"/>',
     paint: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18M12 3a9 9 0 0 1 0 18"/>',
+    shield: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z"/><path d="M9 12l2 2 4-4"/>',
   };
   const svg = (name, color, cls = "ic") =>
     `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="${color || "currentColor"}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name] || ""}</svg>`;
@@ -133,35 +134,50 @@
   function nightsFor(n) {
     return lastKeys(n).map(k => ({ key: k, night: data && data.nights[k] }));
   }
+  // ---------- Auswertungen (Logik in rt-insights.js) ----------
+  const I = window.RTInsights;
+  const shiftKey = (key, d) => { const x = keyDate(key); x.setDate(x.getDate() + d); return dayKey(x); };
+  /** Tageswerte der `n` Tage vor `key` (ohne `key`). */
+  function historyBefore(m, key, n = 30) {
+    const out = [];
+    for (let i = n; i >= 1; i--) { const v = data && data.days[shiftKey(key, -i)] && data.days[shiftKey(key, -i)][m]; if (v != null) out.push(v); }
+    return out;
+  }
+  const dayValue = (m, key) => data && data.days[key] ? data.days[key][m] : undefined;
+  function prevNights(key, n = 7) {
+    const out = [];
+    for (let i = n; i >= 1; i--) { const x = data && data.nights[shiftKey(key, -i)]; if (x) out.push(x); }
+    return out;
+  }
+  function sleepScoreAt(key) {
+    const n = data && data.nights[key];
+    return n ? I.sleepScore(n, sleepGoalSec(), prevNights(key)) : null;
+  }
+  function sleepPlan() {
+    const nights = prevNights(shiftKey(todayKey(), 1), 7);
+    const debt = I.sleepDebt(nights, sleepGoalSec());
+    return debt == null ? null : { debt, bed: I.bedtime(nights, sleepGoalSec(), debt) };
+  }
+  /** Körper-Check für heute, sonst gestern (falls heute noch nichts übertragen wurde). */
+  function bodyCheck() {
+    const ms = ["restingHeartRate", "respiratoryRate", "oxygen"];
+    const key = ms.some(m => dayValue(m, todayKey()) != null) ? todayKey() : shiftKey(todayKey(), -1);
+    const vals = {}, hist = {};
+    for (const m of ms) { vals[m] = dayValue(m, key); hist[m] = historyBefore(m, key); }
+    const r = I.bodyCheck(vals, hist);
+    return r && Object.assign(r, { key });
+  }
   function recovery() {
-    const parts = []; let w = 0, sum = 0;
-    const n = lastNight();
-    if (n && asleepOf(n) > 0) {
-      const s = clamp(asleepOf(n) / sleepGoalSec() * 100, 0, 100);
-      parts.push({ title: "Schlaf", detail: `${hm(asleepOf(n))} von ${hm(sleepGoalSec())}`, score: s }); sum += s * .4; w += .4;
-    }
-    const hrv = current("hrv"), hb = baseline("hrv");
-    if (hrv && hb) {
-      const r = hrv.v / hb, s = clamp(50 + (r - 1) * 250, 0, 100), pct = Math.round((r - 1) * 100);
-      parts.push({ title: "HRV", detail: `${Math.round(hrv.v)} ms, ${pct >= 0 ? "+" : ""}${pct} % zum Schnitt`, score: s }); sum += s * .35; w += .35;
-    }
-    const rhr = current("restingHeartRate"), rb = baseline("restingHeartRate");
-    if (rhr && rb) {
-      const s = clamp(50 + (rb - rhr.v) * 6.25, 0, 100), d = Math.round(rhr.v - rb);
-      parts.push({ title: "Ruhepuls", detail: `${Math.round(rhr.v)} bpm, ${d >= 0 ? "+" : ""}${d} zum Schnitt`, score: s }); sum += s * .25; w += .25;
-    }
-    if (!w) return null;
-    const score = Math.round(sum / w);
-    const level = score >= 75 ? "ok" : score >= 50 ? "warn" : "over";
-    return {
-      score, parts, level,
-      label: { ok: "Gut erholt", warn: "Ausgeglichen", over: "Ruhig angehen" }[level],
-      advice: {
-        ok: "Dein Körper ist bereit für eine fordernde Einheit.",
-        warn: "Normaler Tag. Moderate Belastung passt gut.",
-        over: "Heute lieber locker bewegen und früh schlafen gehen.",
-      }[level],
-    };
+    const k = todayKey(), n = data && data.nights[k];
+    const rhr = current("restingHeartRate"), hrv = current("hrv");
+    const lows = []; for (let i = 30; i >= 1; i--) { const x = data && data.nights[shiftKey(k, -i)]; if (x && x.hrMin != null) lows.push(x.hrMin); }
+    return I.recovery({
+      sleep: sleepScoreAt(k),
+      rhr: rhr ? rhr.v : null, rhrBase: baseline("restingHeartRate"),
+      hrv: hrv ? hrv.v : null, hrvBase: baseline("hrv"),
+      hrMin: n && n.hrMin != null ? n.hrMin : null, hrMinFrac: n ? n.hrMinFrac : null, hrMinBase: lows.length >= 3 ? avg(lows) : null,
+      resp: dayValue("respiratoryRate", k) ?? null, respRange: I.normalRange(historyBefore("respiratoryRate", k), "respiratoryRate"),
+    });
   }
   const levelColor = l => ({ ok: "var(--ok)", warn: "var(--warn)", over: "var(--over)" }[l]);
   const scoreLevel = s => s >= 75 ? "ok" : s >= 50 ? "warn" : "over";
@@ -208,7 +224,7 @@
     const W = 340, H = opt.height || 200, padT = 16, padB = 22, padR = opt.axis === false ? 0 : 34;
     const vals = points.map(p => p.v).filter(v => v != null && isFinite(v));
     if (!vals.length) return `<div class="empty">Keine Daten in diesem Zeitraum.</div>`;
-    let lo = opt.zero ? 0 : Math.min(...vals), hi = Math.max(...vals, opt.goal || -Infinity);
+    let lo = opt.zero ? 0 : Math.min(...vals, opt.band ? opt.band.lo : Infinity), hi = Math.max(...vals, opt.goal || -Infinity, opt.band ? opt.band.hi : -Infinity);
     if (!opt.zero) { const span = (hi - lo) || Math.max(1, hi * .1); lo -= span * .25; hi += span * .15; }
     if (hi === lo) hi = lo + 1;
     const tick = niceStep((hi - lo) / 3);
@@ -225,6 +241,7 @@
         s += `<line class="grid" x1="0" x2="${W - padR}" y1="${yy}" y2="${yy}"/><text class="axis" x="${W - padR + 6}" y="${yy + 4}">${opt.axisFmt ? opt.axisFmt(v) : nf(v)}</text>`;
       }
     }
+    if (opt.band) s += `<rect class="band" x="0" width="${W - padR}" y="${y(opt.band.hi)}" height="${Math.max(1, y(opt.band.lo) - y(opt.band.hi))}" rx="4"/>`;
     // Tageslabels
     const step = n <= 7 ? 1 : n <= 31 ? 7 : 30;
     points.forEach((p, i) => {
@@ -315,7 +332,7 @@
     </div>
     <div class="card"><div class="features">
       ${feature("sleep", "var(--violet)", "Schlafphasen", "Tief-, Leicht- und REM-Schlaf jeder Nacht")}
-      ${feature("leaf", "var(--accent)", "Erholung", "Score aus Schlaf, HRV und Ruhepuls")}
+      ${feature("leaf", "var(--accent)", "Erholung", "Score aus Schlaf, Ruhepuls und Nachtpuls")}
       ${feature("chart", "var(--amber)", "Verläufe", "7, 30 und 90 Tage mit Trends")}
       ${feature("lock", "var(--blue)", "Privat", "Alles bleibt auf deinem iPhone")}
     </div></div>
@@ -333,6 +350,7 @@
   views.heute = () => {
     const n = lastNight(), asleep = asleepOf(n), goal = sleepGoalSec();
     const st = current("steps"), en = current("activeEnergy"), rec = recovery();
+    const ss = sleepScoreAt(todayKey()), body = bodyCheck(), plan = sleepPlan();
     const stale = data && Date.now() - new Date(data.updated) > 18 * 3600e3;
     let h = "";
     if (data && data.demo) h += `<div class="card banner">${svg("info", "var(--blue)")}<div class="small"><b>Beispieldaten</b><br><span class="muted">So sieht RingTracker mit echten Werten aus.</span> <a href="#import">Echte Daten einfügen</a></div></div>`;
@@ -344,14 +362,16 @@
           <div class="lbl">Schlaf letzte Nacht</div>
           <div class="big">${asleep ? hm(asleep).replace(/(\d+) h (\d+) min/, "$1<small> h </small>$2<small> min</small>") : "–"}</div>
           <div class="small muted">${n && n.start ? `${time(n.start)} – ${time(n.end)} Uhr` : `Ziel ${hm(goal)}`}</div>
+          ${ss ? `<div class="small" style="font-weight:600;margin-top:2px">${ss.label}</div>` : ""}
         </div>
-        ${ring(asleep / goal, "var(--violet)", 96, 10, `<span style="font-size:22px">${Math.round(asleep / goal * 100)}</span><small>% Ziel</small>`)}
+        ${ss ? ring(ss.score / 100, "var(--violet)", 96, 10, `<span style="font-size:22px">${ss.score}</span><small>Score</small>`)
+             : ring(asleep / goal, "var(--violet)", 96, 10, `<span style="font-size:22px">${Math.round(asleep / goal * 100)}</span><small>% Ziel</small>`)}
       </div>
       <div class="ringrow">
         ${ringCell("Schritte", fmt("steps", st ? st.v : 0), `von ${nf(settings.stepGoal)}`, (st ? st.v : 0) / settings.stepGoal, "var(--accent)")}
         ${ringCell("Aktive Energie", `${fmt("activeEnergy", en ? en.v : 0)} kcal`, `von ${nf(settings.energyGoal)}`, (en ? en.v : 0) / settings.energyGoal, "var(--amber)")}
         ${rec ? ringCell("Erholung", `${rec.score} von 100`, rec.label, rec.score / 100, levelColor(rec.level))
-              : ringCell("Erholung", "–", "braucht HRV", 0, "var(--ok)")}
+              : ringCell("Erholung", "–", "zu wenig Daten", 0, "var(--ok)")}
       </div>
     </div>`;
 
@@ -368,9 +388,11 @@
         <div style="font-size:15px">${rec.advice}</div>
         <div class="bars">${rec.parts.map(p => `<div class="row"><b>${p.title}</b><span>${p.detail}</span>
           <div class="meter"><i style="width:${Math.max(4, p.score)}%;background-color:${levelColor(scoreLevel(p.score))}"></i></div></div>`).join("")}</div>
-        <div class="tiny muted" style="margin-top:10px">Verglichen mit deinem eigenen Durchschnitt der letzten 30 Tage.</div>
+        <div class="tiny muted" style="margin-top:10px">Verglichen mit deinen eigenen Werten der letzten 30 Tage.</div>
       </div>`;
     }
+    if (body) h += bodyCard(body);
+    if (plan && plan.bed) h += planCard(plan, true);
     h += `<h2 class="section">Vitalwerte</h2><div class="grid2">`;
     for (const m of VITALS) {
       const c = current(m);
@@ -384,6 +406,42 @@
     if (data) h += `<p class="tiny muted" style="text-align:center;margin-top:16px">Stand: ${new Date(data.updated).toLocaleString("de-DE", { weekday: "short", hour: "2-digit", minute: "2-digit" })} Uhr</p>`;
     return h;
   };
+
+  function bodyCard(b) {
+    const color = { ok: "var(--ok)", watch: "var(--warn)", alert: "var(--over)" }[b.level];
+    const pill = { ok: "unauffällig", watch: "beobachten", alert: "auffällig" }[b.level];
+    const rows = b.items.map(i => {
+      const r = i.range, lo = r.mean - 3.2 * r.sd, hi = r.mean + 3.2 * r.sd, pos = v => clamp((v - lo) / (hi - lo) * 100, 2, 98);
+      const c = { ok: "var(--ok)", watch: "var(--warn)", alert: "var(--over)" }[i.state];
+      const arrow = i.state === "ok" ? "" : i.z > 0 ? " ↑" : " ↓";
+      return `<div class="rangerow"><div class="top"><span>${i.title}</span><b class="num" style="color:${i.state === "ok" ? "inherit" : c}">${fmtU(i.metric, i.value)}${arrow}</b></div>
+        <div class="range" role="img" aria-label="${i.title}: üblich ${fmt(i.metric, r.lo)} bis ${fmt(i.metric, r.hi)}"><i class="band" style="left:${pos(r.lo)}%;width:${pos(r.hi) - pos(r.lo)}%"></i><i class="dot" style="left:${pos(i.value)}%;background:${c}"></i></div>
+        <div class="tiny muted">üblich ${fmt(i.metric, r.lo)} – ${fmtU(i.metric, r.hi)}</div></div>`;
+    }).join("");
+    return `<div class="card${b.level === "alert" ? " alertcard" : ""}">
+      ${cardHead("Körper-Check", "shield", color, pill, false, { ok: "ok", watch: "warn", alert: "over" }[b.level])}
+      <div style="font-size:15px;font-weight:600">${b.title}</div>
+      <div class="small muted" style="margin-top:2px">${b.advice}</div>
+      <div class="ranges">${rows}</div>
+      <div class="tiny muted" style="margin-top:10px">${b.key === todayKey() ? "Heute" : "Gestern"} verglichen mit deinen 30 Tagen davor. Kein Ersatz für ärztlichen Rat.</div>
+    </div>`;
+  }
+  function planCard(p, link) {
+    const goal = sleepGoalSec();
+    return `<${link ? 'button class="card link" data-go="schlaf"' : 'div class="card"'}>
+      ${cardHead("Heute Abend", "clock", "var(--blue)", p.debt >= 600 ? `Schlafschuld ${hm(p.debt)}` : "keine Schlafschuld", link, p.debt >= 3 * 3600 ? "warn" : "")}
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><div class="big num" style="font-size:34px">${p.bed.clock}</div><span class="small muted">empfohlene Bettzeit</span></div>
+      <div class="small muted" style="margin-top:4px">Für ${hm(goal)} Schlaf bis ${p.bed.wake} Uhr, deiner üblichen Aufwachzeit${p.bed.catchUp ? `, plus ${p.bed.catchUp} min zum Aufholen` : ""}.</div>
+    </${link ? "button" : "div"}>`;
+  }
+  function scoreCard(ss) {
+    return `<div class="card">
+      ${cardHead("Schlaf-Score", "sleep", "var(--violet)", `${ss.score} von 100`, false)}
+      <div style="font-size:15px;font-weight:600">${ss.label}</div>
+      <div class="bars">${ss.parts.map(p => `<div class="row"><b>${p.title}</b><span>${p.detail}</span>
+        <div class="meter"><i style="width:${Math.max(4, p.score)}%;background-color:${levelColor(scoreLevel(p.score))}"></i></div></div>`).join("")}</div>
+    </div>`;
+  }
 
   views.woche = () => {
     const nights = nightsFor(7);
@@ -412,6 +470,7 @@
     const vals = pts.map(p => p.v).filter(v => v != null);
     const a = avg(vals);
     const goal = m === "steps" ? settings.stepGoal : m === "activeEnergy" ? settings.energyGoal : null;
+    const band = M[m].cumulative ? null : I.normalRange(historyBefore(m, todayKey()), m);
     let h = `<div class="card hero">
       ${cardHead(M[m].cumulative ? "Heute" : "Zuletzt gemessen", m, M[m].color)}
       <div style="display:flex;align-items:baseline;gap:8px;justify-content:space-between">
@@ -425,12 +484,13 @@
     ${segmented("detail", days, [7, 30, 90])}
     <div class="card">
       <div class="readout"><div><div class="k" id="ro-k">Durchschnitt</div><div class="v" id="ro-v">${fmtU(m, a)}</div></div></div>
-      ${chart("d-chart", pts, { mode: M[m].cumulative ? "bar" : "line", color: M[m].color, zero: M[m].cumulative, goal, avgLine: !goal,
+      ${chart("d-chart", pts, { mode: M[m].cumulative ? "bar" : "line", color: M[m].color, zero: M[m].cumulative, goal, avgLine: !goal && !band, band,
         axisFmt: v => nf(v, M[m].dec && v < 100 ? 1 : 0), label: `${M[m].title}, ${days} Tage`,
         onSelect: p => {
           $("#ro-k").textContent = p ? keyDate(p.key).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "short" }) : "Durchschnitt";
           $("#ro-v").textContent = p ? fmtU(m, p.v) : fmtU(m, a);
         } })}
+      ${band ? `<div class="tiny muted bandnote"><i></i>Dein üblicher Bereich: ${fmt(m, band.lo)} – ${fmtU(m, band.hi)} (letzte 30 Tage)</div>` : ""}
     </div>`;
 
     const intra = data && data.intraday && data.intraday[m];
@@ -487,6 +547,9 @@
         ${span ? `<div class="tiny muted" style="margin-top:10px">Schlafeffizienz ${Math.round(clamp(asleepOf(n) / span, 0, 1) * 100)} %${n.awake ? ` · ${hm(n.awake)} wach` : ""}</div>` : ""}
       </div>`;
     }
+    const ss = n && sleepScoreAt(n.key), plan = sleepPlan();
+    if (ss) h += scoreCard(ss);
+    if (plan && plan.bed) h += planCard(plan, false);
     h += segmented("schlaf", days, [7, 30, 90]);
     const pts = list.map(x => ({
       key: x.key, v: x.night ? asleepOf(x.night) / 3600 : null,

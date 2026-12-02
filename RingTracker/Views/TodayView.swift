@@ -28,6 +28,19 @@ struct TodayView: View {
                             .riseIn(2)
                     }
 
+                    if let check = health.bodyCheck {
+                        BodyCheckCard(check: check)
+                            .riseIn(3)
+                    }
+
+                    if let plan = health.sleepPlan {
+                        NavigationLink(value: Route.sleep) {
+                            SleepPlanCard(plan: plan, goal: health.sleepGoal, chevron: true)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .riseIn(4)
+                    }
+
                     if !health.isLoading && !health.hasAnyData {
                         EmptyHint()
                     }
@@ -39,7 +52,7 @@ struct TodayView: View {
                                 MetricTile(metric: metric, value: health.today[metric], average: health.weekAverage[metric])
                             }
                             .buttonStyle(PressableStyle())
-                            .riseIn(3 + index)
+                            .riseIn(5 + index)
                         }
                     }
 
@@ -122,15 +135,22 @@ private struct HeroCard: View {
                             .font(.system(size: 14))
                             .foregroundStyle(Theme.muted)
                     }
+                    if let score = health.sleepScore {
+                        Text(score.label)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                    }
                 }
                 Spacer(minLength: 0)
-                ProgressRing(progress: asleep / health.sleepGoal, color: Theme.violet, lineWidth: 10) {
+                let score = health.sleepScore
+                ProgressRing(progress: score.map { Double($0.score) / 100 } ?? asleep / health.sleepGoal,
+                             color: Theme.violet, lineWidth: 10) {
                     VStack(spacing: 0) {
-                        Text("\(Int((asleep / health.sleepGoal * 100).rounded()))")
+                        Text("\(score?.score ?? Int((asleep / health.sleepGoal * 100).rounded()))")
                             .font(.system(size: 22, weight: .heavy))
                             .tracking(-0.5)
                             .monospacedDigit()
-                        Text("% Ziel")
+                        Text(score == nil ? "% Ziel" : "Score")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Theme.muted)
                     }
@@ -196,45 +216,163 @@ private struct RecoveryCard: View {
                 .font(.system(size: 15))
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 9) {
-                ForEach(recovery.parts) { part in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(part.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Theme.ink)
-                            Spacer()
-                            Text(part.detail)
-                                .font(.system(size: 13))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.muted)
-                        }
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Theme.surface2)
-                                Capsule()
-                                    .fill(LinearGradient(colors: [color(for: part.score).opacity(0.8), color(for: part.score)],
-                                                         startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: max(9, geo.size.width * part.score / 100))
-                            }
-                        }
-                        .frame(height: 9)
-                    }
-                }
-            }
-            .padding(.top, 2)
-            Text("Verglichen mit deinem eigenen Durchschnitt der letzten 30 Tage.")
+            ScoreBars(parts: recovery.parts)
+                .padding(.top, 2)
+            Text("Verglichen mit deinen eigenen Werten der letzten 30 Tage.")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)
         }
         .card()
     }
+}
 
-    private func color(for score: Double) -> Color {
-        switch score {
-        case 75...: Theme.ok
-        case 50..<75: Theme.warn
-        default: Theme.over
+// MARK: - Balken für Score-Bausteine
+
+struct ScoreBars: View {
+    let parts: [ScorePart]
+
+    var body: some View {
+        VStack(spacing: 9) {
+            ForEach(parts) { part in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(part.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                        Spacer()
+                        Text(part.detail)
+                            .font(.system(size: 13))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.muted)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    GeometryReader { geo in
+                        let color = Calc.scoreColor(part.score)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Theme.surface2)
+                            Capsule()
+                                .fill(LinearGradient(colors: [color.opacity(0.8), color],
+                                                     startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(9, geo.size.width * part.score / 100))
+                        }
+                    }
+                    .frame(height: 9)
+                }
+            }
         }
+    }
+}
+
+// MARK: - Körper-Check
+
+struct BodyCheckCard: View {
+    let check: BodyCheck
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CardHeader(title: "Körper-Check", icon: "checkmark.shield.fill", color: BodyCheck.color(check.level),
+                       pill: check.pill)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(check.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Text(check.advice)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: 12) {
+                ForEach(check.items) { item in
+                    RangeRow(item: item)
+                }
+            }
+            .padding(.top, 2)
+            Text("\(check.isToday ? "Heute" : "Gestern") verglichen mit deinen 30 Tagen davor. Kein Ersatz für ärztlichen Rat.")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+        }
+        .card()
+        .overlay {
+            if check.level == .alert {
+                RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.over, lineWidth: 1.5)
+            }
+        }
+    }
+}
+
+private struct RangeRow: View {
+    let item: BodyCheck.Item
+
+    var body: some View {
+        let metric = item.metric, r = item.range
+        let lo = r.mean - 3.2 * r.sd, hi = r.mean + 3.2 * r.sd
+        let pos = { (v: Double) in min(max((v - lo) / (hi - lo), 0.02), 0.98) }
+        let color = BodyCheck.color(item.state)
+        let arrow = item.state == .ok ? "" : (item.z > 0 ? " ↑" : " ↓")
+        // Werte liegen in Anzeige-Einheiten vor, format() rechnet Sauerstoff sonst nochmal in %.
+        let fmt = { (v: Double) in metric.format(v / metric.displayFactor) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(metric.title).foregroundStyle(Theme.ink)
+                Spacer()
+                Text("\(fmt(item.value)) \(metric.unitLabel)\(arrow)")
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(item.state == .ok ? Theme.ink : color)
+            }
+            .font(.system(size: 14))
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.surface2).frame(height: 2)
+                    Capsule().fill(Theme.accentSoft)
+                        .frame(width: w * (pos(r.hi) - pos(r.lo)), height: 6)
+                        .offset(x: w * pos(r.lo))
+                    Circle().fill(color)
+                        .overlay(Circle().strokeBorder(Theme.surface, lineWidth: 2))
+                        .frame(width: 14, height: 14)
+                        .offset(x: w * pos(item.value) - 7)
+                }
+                .frame(height: 14)
+            }
+            .frame(height: 14)
+            Text("üblich \(fmt(r.lo)) – \(fmt(r.hi)) \(metric.unitLabel)")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Bettzeit
+
+struct SleepPlanCard: View {
+    let plan: SleepPlan
+    let goal: TimeInterval
+    var chevron = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CardHeader(title: "Heute Abend", icon: "bed.double.fill", color: Theme.blue,
+                       pill: plan.debt >= 600 ? "Schlafschuld \(plan.debt.hoursMinutes)" : "keine Schlafschuld",
+                       chevron: chevron)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(plan.bedtime)
+                    .font(.system(size: 34, weight: .heavy))
+                    .tracking(-1)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.ink)
+                Text("empfohlene Bettzeit")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.muted)
+            }
+            Text("Für \(goal.hoursMinutes) Schlaf bis \(plan.wake) Uhr, deiner üblichen Aufwachzeit\(plan.catchUpMinutes > 0 ? ", plus \(plan.catchUpMinutes) min zum Aufholen" : "").")
+                .font(.system(size: 13.5))
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .card()
+        .contentShape(Rectangle())
     }
 }

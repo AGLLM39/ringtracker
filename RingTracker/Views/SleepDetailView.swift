@@ -24,6 +24,20 @@ struct SleepDetailView: View {
                 if let night = health.lastNight {
                     lastNightCard(night).riseIn(0)
                 }
+                if let score = health.sleepScore {
+                    VStack(alignment: .leading, spacing: 10) {
+                        CardHeader(title: "Schlaf-Score", icon: "moon.fill", color: Theme.violet, pill: "\(score.score) von 100")
+                        Text(score.label)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                        ScoreBars(parts: score.parts)
+                    }
+                    .card()
+                    .riseIn(0)
+                }
+                if let plan = health.sleepPlan {
+                    SleepPlanCard(plan: plan, goal: health.sleepGoal).riseIn(1)
+                }
                 RangePicker(days: $days).riseIn(1)
                 chartCard.riseIn(2)
                 if !nights.isEmpty {

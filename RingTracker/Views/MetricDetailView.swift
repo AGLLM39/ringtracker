@@ -22,6 +22,9 @@ struct MetricDetailView: View {
         }
     }
 
+    /// Persönlicher Normalbereich der letzten 30 Tage (nur für Messwerte, nicht für Tagessummen).
+    private var band: NormalRange? { metric.isCumulative ? nil : health.normalRanges[metric] }
+
     private var selectedPoint: DayPoint? {
         guard let selected else { return nil }
         return points.first { Calendar.current.isDate($0.date, inSameDayAs: selected) }
@@ -115,6 +118,14 @@ struct MetricDetailView: View {
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else {
                 chart.frame(height: 220)
+                if let band {
+                    HStack(spacing: 7) {
+                        RoundedRectangle(cornerRadius: 3).fill(Theme.accentSoft).frame(width: 14, height: 8)
+                        Text("Dein üblicher Bereich: \(metric.format(band.lo / metric.displayFactor)) – \(metric.formatWithUnit(band.hi / metric.displayFactor)) (letzte 30 Tage)")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
             }
         }
         .card()
@@ -124,6 +135,13 @@ struct MetricDetailView: View {
     private var chart: some View {
         let factor = metric.displayFactor
         Chart {
+            if let band, let first = points.first?.date, let last = points.last?.date {
+                RectangleMark(xStart: .value("Von", Calendar.current.startOfDay(for: first)),
+                              xEnd: .value("Bis", Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: last)) ?? last),
+                              yStart: .value("Üblich von", band.lo),
+                              yEnd: .value("Üblich bis", band.hi))
+                    .foregroundStyle(Theme.accentSoft)
+            }
             ForEach(points) { point in
                 let isToday = Calendar.current.isDateInToday(point.date)
                 let highlighted = selectedPoint.map { $0.id == point.id } ?? isToday
@@ -160,7 +178,7 @@ struct MetricDetailView: View {
                     .annotation(position: .top, alignment: .leading) {
                         Text("Ziel").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
                     }
-            } else if let average, selectedPoint == nil {
+            } else if let average, selectedPoint == nil, band == nil {
                 RuleMark(y: .value("Durchschnitt", average * factor))
                     .foregroundStyle(Theme.muted.opacity(0.5))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
